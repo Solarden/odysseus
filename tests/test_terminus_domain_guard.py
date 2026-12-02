@@ -16,7 +16,7 @@ def test_named_domain_keeps_its_tools(query):
 
 
 @pytest.mark.parametrize("query, workspace, domains", [
-    ("check disk space on petel", None, set()),
+    ("check disk space on nas", None, set()),
     ("list the files on this computer", None, {"files"}),
     ("fix the failing test", "/work/repo", set()),
 ])
