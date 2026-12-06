@@ -183,3 +183,10 @@ def test_npx_cache_check_fallback_treats_timeout_as_cache_miss(monkeypatch, tmp_
             timeout_s=2,
         )
     ) is False
+
+
+def test_builtin_browser_pins_an_exact_playwright_mcp_version(monkeypatch):
+    builtin_mcp = _load_builtin_mcp(monkeypatch)
+    spec = builtin_mcp._npx_package_from_args(builtin_mcp._BUILTIN_NPX_SERVERS["builtin_browser"]["args"])
+
+    assert spec == "@playwright/mcp@0.0.86"
