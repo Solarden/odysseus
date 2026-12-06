@@ -14,7 +14,7 @@ def test_playwright_mcp_connection_error_includes_install_hint():
 
     assert "package not found" in msg
     assert "Browser MCP could not start" in msg
-    assert "npx -y @playwright/mcp@latest --version" in msg
+    assert "npx -y @playwright/mcp@0.0.86 --version" in msg
     assert "restart Odysseus" in msg
 
 

@@ -749,7 +749,7 @@ Odysseus auto-registers a few built-in MCP servers at startup. The npx-based one
 To enable the browser MCP (page navigation, screenshots, vision), run once:
 
 ```bash
-npx -y @playwright/mcp@latest --version
+npx -y @playwright/mcp@0.0.86 --version
 ```
 
 That installs `@playwright/mcp` plus Playwright (~300MB total). Restart Odysseus and the server will register at startup.
