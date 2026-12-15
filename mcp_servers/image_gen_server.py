@@ -85,9 +85,6 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
     model_spec = arguments.get("model", "")
     size = arguments.get("size", "1024x1024")
     quality = arguments.get("quality", "medium")
-    # Injected server-side by tool_execution (not from the model) so the gallery
-    # row is owned; the gallery is owner-filtered. None in single-user mode.
-    owner = arguments.get("_odysseus_owner") or None
 
     if not prompt:
         return [TextContent(type="text", text="Error: Image prompt is required")]
