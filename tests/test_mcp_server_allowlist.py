@@ -13,6 +13,10 @@ GRANTED = "a1b2c3d4"
 
 class _FakeAuth:
     grants = {"house": [GRANTED, "email", "builtin_browser", 7]}
+    is_configured = True
+
+    def get_user_created_stamp(self, owner):
+        return 1.0 if owner in ("house", "root") else None
 
     def is_admin(self, owner):
         return owner == "root"
@@ -29,6 +33,7 @@ class _BrokenAuth:
 @pytest.fixture
 def fake_auth(monkeypatch):
     monkeypatch.setattr(core.auth, "AuthManager", _FakeAuth)
+    monkeypatch.setattr(core.auth, "_DEFAULT_AUTH_MANAGER", _FakeAuth())
 
 
 @pytest.mark.parametrize(
