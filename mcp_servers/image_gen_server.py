@@ -96,6 +96,12 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
         import httpx
         from src.settings import load_settings, get_setting
         from src.ai_interaction import _resolve_model
+        from src.owner_identity import auth_disabled
+        from src.url_safety import image_http_client
+
+        owner = str(arguments.get("_odysseus_owner") or "").strip() or None
+        if not owner and not auth_disabled():
+            return [TextContent(type="text", text="Error: Image generation needs an authenticated owner.")]
 
         if not get_setting("image_gen_enabled", True):
             return [TextContent(type="text", text="Error: Image generation is disabled by the administrator.")]
@@ -111,7 +117,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
         if not model_spec:
             for candidate in ("gpt-image-1.5", "gpt-image-1", "dall-e-3"):
                 try:
-                    await asyncio.to_thread(_resolve_model, candidate)
+                    await asyncio.to_thread(_resolve_model, candidate, owner=owner)
                     model_spec = candidate
                     break
                 except ValueError:
@@ -120,12 +126,12 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 return [TextContent(type="text", text="Error: No image model found. Configure one in Admin.")]
 
         try:
-            url, model_id, headers = await asyncio.to_thread(_resolve_model, model_spec, model_type="image")
+            url, model_id, headers = await asyncio.to_thread(_resolve_model, model_spec, owner=owner, model_type="image")
         except ValueError:
             _lower_model_spec = model_spec.lower()
             if not any(_name in _lower_model_spec for _name in ("gpt-image", "dall-e")):
                 raise
-            url, model_id, headers = await asyncio.to_thread(_resolve_model, model_spec)
+            url, model_id, headers = await asyncio.to_thread(_resolve_model, model_spec, owner=owner)
 
         is_gpt_image = "gpt-image" in model_id.lower()
         base_url = url.replace("/chat/completions", "").replace("/v1/messages", "").rstrip("/")
@@ -146,7 +152,9 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             # (http://localai:8080/...) that the browser can't reach.
             payload["response_format"] = "b64_json"
 
-        async with httpx.AsyncClient(timeout=httpx.Timeout(connect=30.0, read=300.0, write=30.0, pool=30.0)) as client:
+        async with image_http_client(
+            timeout=httpx.Timeout(connect=30.0, read=300.0, write=30.0, pool=30.0), model_endpoint=True
+        ) as client:
             await _free_vram(client)
             resp = await client.post(images_url, json=payload, headers=headers)
 
@@ -182,7 +190,6 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 # Save to gallery
                 try:
                     from src.database import SessionLocal, GalleryImage
-                    owner = str(arguments.get("_odysseus_owner") or "").strip() or None
                     db = SessionLocal()
                     try:
                         db.add(GalleryImage(
