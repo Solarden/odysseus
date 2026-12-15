@@ -1,3 +1,4 @@
+import { effectiveTemperature, temperatureHint } from './sessionTemperature.js';
 // static/js/chat.js
 
 /**
@@ -8,7 +9,7 @@
 import Storage from './storage.js';
 import uiModule from './ui.js?v=20260916largetoolscroll1';
 import sessionModule from './sessions.js';
-import chatRenderer, { renderToolIcon } from './chatRenderer.js?v=20260914metricssummary1';
+import chatRenderer, { renderToolIcon, noteEditCommandHtml } from './chatRenderer.js?v=20260914metricssummary1';
 import chatStream from './chatStream.js?v=20261026devsync1';
 import { addAITTSButton } from './tts-ai.js';
 import markdownModule from './markdown.js';
@@ -552,6 +553,23 @@ import { invalidateSettings } from './appConfig.js';
     );
   });
 
+  // A context card's x (features/notes/ui/contextStrip.js) takes that note
+  // out of this chat's selection.
+  window.addEventListener('odysseus:notes-context-remove', (event) => {
+    const noteId = event.detail?.noteId;
+    if (!noteId) return;
+    const sessionId = sessionModule.getCurrentSessionId?.();
+    const current = sessionId ? (_selectedNoteIdsBySession.get(sessionId) || []) : _pendingSelectedNoteIds;
+    const next = current.filter(id => id !== noteId);
+    if (sessionId) {
+      if (next.length) _selectedNoteIdsBySession.set(sessionId, next);
+      else _selectedNoteIdsBySession.delete(sessionId);
+    } else {
+      _pendingSelectedNoteIds = next;
+    }
+    _renderSelectedNotesIndicator(next);
+  });
+
   document.getElementById('selected-notes-context-btn')?.addEventListener('click', () => {
     const sessionId = sessionModule.getCurrentSessionId?.();
     if (sessionId) {
@@ -612,25 +630,14 @@ import { invalidateSettings } from './appConfig.js';
     return Math.max(50, Math.min(95, Math.round(n)));
   }
 
+  // The selected notes show as cards above the composer, next to the chat's
+  // own note (features/notes/ui/contextStrip.js); the old count chip stays
+  // hidden.
   function _renderSelectedNotesIndicator(noteIds){
+    const ids = Array.isArray(noteIds) ? [...noteIds] : [];
+    window.dispatchEvent(new CustomEvent('odysseus:notes-context-changed', { detail: { noteIds: ids } }));
     const button = document.getElementById('selected-notes-context-btn');
-    const count = document.getElementById('selected-notes-context-count');
-
-    if (!button || !count) return;
-
-    const total = Array.isArray(noteIds) ? noteIds.length : 0;
-    if(!total){
-      button.style.display = 'none';
-      count.textContent = '';
-      return;
-    }
-    count.textContent = `${total} note${total === 1 ? '' : 's'} selected`;
-    button.style.display = '';
-    button.title = `${total} selected Note/Todo${total === 1 ? '' : 's'} — click to clear`;
-    button.setAttribute(
-      'aria-label',
-      `Clear ${total} selected Note/Todo${total === 1 ? '' : 's'} context`
-    );
+    if (button) button.style.display = 'none';
   }
   function _liveSessionModule() {
     return (window.sessionModule && window.sessionModule.getCurrentSessionId)
@@ -871,7 +878,13 @@ import { invalidateSettings } from './appConfig.js';
       input.addEventListener('change', () => _saveChatGenerationSettings({ [key]: key === 'max_tokens_override' && Number(input.value) > 8192 ? null : Number(input.value) }));
       row.appendChild(input); popup.appendChild(row);
     };
-    addGenerationSlider('Temperature', d.temperature_override ?? 1, 0, 2, 0.1, v => Number(v).toFixed(1), 'temperature_override');
+    addGenerationSlider('Temperature', effectiveTemperature(d), 0, 2, 0.1, v => Number(v).toFixed(1), 'temperature_override');
+    if (temperatureHint(d)) {
+      const hintEl = document.createElement('div');
+      hintEl.style.cssText = 'font-size:11px;opacity:0.65;margin-top:2px;';
+      hintEl.textContent = temperatureHint(d);
+      popup.appendChild(hintEl);
+    }
     addGenerationSlider('Max tokens', d.max_tokens_override ?? 8448, 256, 8448, 256, v => Number(v) > 8192 ? 'No limit' : Number(v).toLocaleString(), 'max_tokens_override');
 
 	    const threshold = _clampAutoCompactThreshold(d.auto_compact_threshold || 85);
@@ -1239,7 +1252,8 @@ import { invalidateSettings } from './appConfig.js';
       const hashId = String(window.location.hash || '').replace(/^#/, '').trim();
       if (!hashId) return '';
       if (/^(document|note|image|email|event|task|skill|research)-/.test(hashId) || /^open=notes&note=/.test(hashId)) return '';
-      return hashId;
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(hashId)) return '';
+      return encodeURIComponent(hashId);
     } catch (_) {
       return '';
     }
@@ -1795,18 +1809,19 @@ import { invalidateSettings } from './appConfig.js';
   }
 
   function _persistQueuedRequests() {
-    const all = _readPersistedQueuedRequests();
+    const allMap = new Map(Object.entries(_readPersistedQueuedRequests()));
     const touched = new Set(_queuedAgentRequests.map(item => String(item.sessionId || '')).filter(Boolean));
     const currentSid = _queuedSessionId();
     if (currentSid) touched.add(currentSid);
     for (const sid of touched) {
+      if (sid === '__proto__' || sid === 'constructor' || sid === 'prototype') continue;
       const rows = _queuedAgentRequests
         .filter(item => item.sessionId === sid)
         .map(({ id, message, createdAt }) => ({ id, message, createdAt }));
-      if (rows.length) all[sid] = rows;
-      else delete all[sid];
+      if (rows.length) allMap.set(sid, rows);
+      else allMap.delete(sid);
     }
-    try { localStorage.setItem(QUEUED_AGENT_REQUESTS_KEY, JSON.stringify(all)); } catch (_) {}
+    try { localStorage.setItem(QUEUED_AGENT_REQUESTS_KEY, JSON.stringify(Object.fromEntries(allMap))); } catch (_) {}
   }
 
   function _restoreQueuedRequestsForCurrentSession() {
@@ -2645,6 +2660,9 @@ import { invalidateSettings } from './appConfig.js';
         const _bubbleMode = (_toggleStateForBubble.mode || 'chat') === 'agent' ? 'agent' : 'chat';
         const _bubbleMeta = _pendingAttachInfo ? { attachments: _pendingAttachInfo } : {};
         _bubbleMeta.interaction_mode = _bubbleMode;
+        // The notes this turn carries, as the server records them on the message.
+        const _contextNotes = window.notesModule?.contextNotes?.() || [];
+        if (_contextNotes.length) _bubbleMeta.context_notes = _contextNotes;
         if (docSel) {
           _bubbleMeta.document_id = documentModule?.getCurrentDocId?.() || '';
           _bubbleMeta.document_selections = Array.isArray(docSel) ? docSel : [docSel];
@@ -3578,7 +3596,7 @@ import { invalidateSettings } from './appConfig.js';
             commandHtml: q ? `<div class="agent-thread-summary">${uiModule.esc(q)}</div>` : '',
           };
         }
-        return { label: '', commandHtml: '' };
+        return { label: '', commandHtml: noteEditCommandHtml(tool, command, data) };
       }
 
       function _suppressRawToolOutput(tool, ok) {
@@ -4881,7 +4899,9 @@ import { invalidateSettings } from './appConfig.js';
                           }
                           continue;
                         }
-                        const _card = _aw.querySelector('.attach-card[data-name="' + (_att.name || '').replace(/"/g, '\\"') + '"]');
+                        const _card = window.CSS?.escape
+                          ? _aw.querySelector(`.attach-card[data-name="${CSS.escape(String(_att.name || ''))}"]`)
+                          : null;
                         const _iw = document.createElement('div');
                         _iw.className = 'attach-image-preview';
                         _iw.dataset.fileId = _att.id;
@@ -4906,7 +4926,9 @@ import { invalidateSettings } from './appConfig.js';
                         }
                         if (_card) _card.replaceWith(_iw); else _aw.appendChild(_iw);
                       } else {
-                        const _card = _aw.querySelector('.attach-card[data-name="' + (_att.name || '').replace(/"/g, '\\"') + '"]');
+                        const _card = window.CSS?.escape
+                          ? _aw.querySelector(`.attach-card[data-name="${CSS.escape(String(_att.name || ''))}"]`)
+                          : null;
                         if (_card && _att.id) {
                           _card.dataset.fileId = _att.id;
                           _card.style.cursor = 'pointer';
@@ -5633,7 +5655,7 @@ import { invalidateSettings } from './appConfig.js';
         // resume mechanism as the user-stop "[Message interrupted]" button.
         try {
           const _usedTools = holder.querySelector('.agent-thread-node');
-          const _proseLen = (accumulated || '').replace(/<[^>]*>/g, '').trim().length;
+          const _proseLen = String(accumulated || '').trim().length;
           if (_usedTools && _proseLen < 24 && !holder.querySelector('.agent-continue-btn')) {
             const _stall = document.createElement('div');
             _stall.className = 'stopped-indicator';
@@ -6671,6 +6693,10 @@ import { invalidateSettings } from './appConfig.js';
     let canonicalTerminalSeen = false;
     let currentToolBubble = null;
     let currentToolThread = null;
+    // A question or tool approval the run ended on. Rendered once the replay
+    // settles, with the same card the live stream and a reload show, so a chat
+    // opened while its run was still going can still be answered with a click.
+    let replayAskUser = null;
     // "Rich" responses (tool calls, sources, doc streaming, multi-round) need the
     // full canonical render, which is rebuilt from the saved DB record on reload.
     // Plain text replies can be finalized in place without a reload.
@@ -6846,6 +6872,9 @@ import { invalidateSettings } from './appConfig.js';
             }
           } else if (json.type === 'message_saved') {
             replayMessageId = String(json.id || '');
+          } else if (json.type === 'ask_user') {
+            rich = true;
+            replayAskUser = json.data || null;
           } else if (json.type === 'fallback') {
             // Replay can attach after the selected route has already failed.
             // Reflect the fallback immediately, then reload the canonical
@@ -6968,6 +6997,10 @@ import { invalidateSettings } from './appConfig.js';
             metricsData = { ...metricsData, ...saved.metadata };
             roundText = String(saved.content || '');
             if (roundText.trim()) renderDelta(saved.metadata || {}, false);
+            // The saved record is authoritative: it says whether the
+            // question is still open (a reload renders it from here too).
+            const pending = (saved.metadata?.tool_events || []).map(ev => ev?.ask_user).filter(Boolean).at(-1);
+            if (pending) replayAskUser = pending;
           }
         }
       } catch (error) {
@@ -6998,6 +7031,7 @@ import { invalidateSettings } from './appConfig.js';
     replayRendering.settle();
     replayMarker.remove();
     uiModule.restoreHistoryScroll?.(scrollSnapshot);
+    if (replayAskUser && !replayAskUser.resolved) chatRenderer.renderAskUserCard(replayAskUser);
     return true;
   }
 
@@ -8237,7 +8271,10 @@ import { invalidateSettings } from './appConfig.js';
         if (!res.ok) throw new Error('Server error ' + res.status);
 
         // Re-render body with markdown
-        body.innerHTML = markdownModule.processWithThinking(markdownModule.squashOutsideCode(newContent));
+        markdownModule.replaceWithProcessedMarkdown(
+          body,
+          markdownModule.squashOutsideCode(newContent),
+        );
         msgElement.dataset.raw = newContent;
 
         // Add edited indicator if not already present
