@@ -494,6 +494,39 @@ def test_admitted_empty_authority_is_current_until_the_account_is_replaced(tmp_p
     assert not RequestAuthority.admitted_empty(owner="nobody").owner_is_current()
 
 
+@pytest.mark.parametrize("prompt, stamp, resealed", [
+    (None, None, True),
+    (None, 1.0, False),
+    ("user text", None, False),
+])
+async def test_builtin_task_sealed_before_account_stamps_is_resealed(tmp_path, monkeypatch, prompt, stamp, resealed):
+    from unittest.mock import AsyncMock
+
+    from core.database import ScheduledTask
+    from src.agent_runtime.authority import restore_task_authority, seal_task_authority
+    from src.task_scheduler import TaskScheduler
+
+    lifecycle = install_account_lifecycle(tmp_path, monkeypatch)
+    monkeypatch.setattr("routes.prefs_routes._load_for_user", lambda owner: {})
+    snapshot = json.loads(seal_task_authority(prompt, "action", "summarize_emails", owner="alice"))
+    snapshot["authority"]["owner_created"] = stamp
+
+    with lifecycle.factory.begin() as db:
+        db.add(ScheduledTask(id="old", name="old", owner="alice", task_type="action", action="summarize_emails",
+                             status="active", prompt=prompt, request_authority_json=json.dumps(snapshot)))
+
+    scheduler = TaskScheduler(session_manager=None)
+    monkeypatch.setattr(scheduler, "ensure_assistant_defaults", AsyncMock())
+    await scheduler.ensure_defaults("alice")
+
+    with lifecycle.factory() as db:
+        stored = db.get(ScheduledTask, "old").request_authority_json
+
+    authority = restore_task_authority(stored, prompt, "action", "summarize_emails", owner="alice")
+
+    assert authority.owner_is_current() == resealed
+
+
 async def test_stream_admits_an_admitted_empty_authority_and_fences_a_replaced_account(tmp_path, monkeypatch):
     from fastapi import HTTPException
 
