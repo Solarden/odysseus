@@ -238,3 +238,26 @@ class TestRefreshLeavesTheReadersMapAlone:
 
         assert app_module.app.state._token_cache is app_module._token_cache
         assert "ody_two" in app_module.app.state._token_cache
+
+
+class TestBearerRequest:
+    """A bearer request must get through the real AuthMiddleware."""
+
+    @pytest.mark.parametrize("sent, status", [
+        ("ody_" + "a" * 43, 404),
+        ("ody_" + "a" * 42 + "b", 401),
+    ])
+    def test_token_decides_the_status(self, app_module, sent, status):
+        import bcrypt
+        from fastapi.testclient import TestClient
+
+        stored = "ody_" + "a" * 43
+        token_hash = bcrypt.hashpw(stored.encode(), bcrypt.gensalt(rounds=4)).decode()
+        _seed(app_module, [_row(stored[:8], th=token_hash)])
+        app_module.app.state._token_cache_dirty = True
+
+        response = TestClient(app_module.app).get(
+            "/api/no-such-route", headers={"Authorization": f"Bearer {sent}"}
+        )
+
+        assert response.status_code == status

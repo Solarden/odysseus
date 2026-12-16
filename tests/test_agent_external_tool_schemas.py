@@ -223,6 +223,15 @@ def test_direct_xml_can_name_only_a_request_declared_tool():
     assert strip_tool_blocks(text, additional_tool_names={"inspect_state"}) == "before\n\nafter"
 
 
+def test_unfenced_direct_xml_calls_are_stripped():
+    text = (
+        'before <inspect_state>{"scope":"active"}</inspect_state>'
+        'between <inspect_state>{"scope":"all"}</inspect_state>after'
+    )
+
+    assert strip_tool_blocks(text, additional_tool_names={"inspect_state"}) == "before between after"
+
+
 def test_adjacent_fences_can_name_only_a_request_declared_tool():
     text = '```bash\ninspect_state\n```\n```json\n{"scope":"active"}\n```'
 
