@@ -2828,9 +2828,13 @@ class TaskScheduler:
                 # snapshot, and _execute_action refuses it on every run. Without a prompt
                 # it is the same server-defined action seeding seals below; a prompt is
                 # user input, admitted only by the request that saves it.
-                if not task.prompt and not restore_task_authority(
-                        task.request_authority_json, task.prompt, task.task_type, task.action,
-                        owner=owner).permits(task_operation(task.task_type, task.action, task.prompt)):
+                # A snapshot without an account stamp predates the stamps, and the scheduler
+                # pauses the task on it. One with another account's stamp stays refused.
+                authority = restore_task_authority(
+                    task.request_authority_json, task.prompt, task.task_type, task.action, owner=owner)
+                if not task.prompt and (
+                        not authority.permits(task_operation(task.task_type, task.action, task.prompt))
+                        or (authority.owner_created is None and not authority.owner_is_current())):
                     task.request_authority_json = seal_task_authority(
                         task.prompt, task.task_type, task.action, owner=owner)
             seeded = []
