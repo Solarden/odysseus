@@ -37,7 +37,12 @@ def setup_font_routes():
     @router.get("/custom")
     async def list_custom_fonts():
         """Return available custom fonts grouped by derived family name."""
-        os.makedirs(CUSTOM_FONTS_DIR, exist_ok=True)
+        try:
+            os.makedirs(CUSTOM_FONTS_DIR, exist_ok=True)
+        except PermissionError:
+            # The container image's static/ is read-only to the app user.
+            return {"fonts": {}}
+
         families = {}
         for f in sorted(os.listdir(CUSTOM_FONTS_DIR)):
             ext = os.path.splitext(f)[1].lower()

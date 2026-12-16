@@ -48,3 +48,19 @@ def test_custom_font_endpoint_groups_all_styles_under_one_family(tmp_path, monke
         {"file": name, "url": f"/static/fonts/custom/{name}", "format": name.rsplit(".", 1)[1]}
         for name in sorted(files)
     ]
+
+
+def test_custom_font_endpoint_is_empty_when_static_is_read_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(font_routes, "CUSTOM_FONTS_DIR", str(tmp_path / "fonts" / "custom"))
+    app = FastAPI()
+    app.include_router(font_routes.setup_font_routes())
+    tmp_path.chmod(0o555)
+
+    try:
+        with TestClient(app) as client:
+            response = client.get("/api/fonts/custom")
+    finally:
+        tmp_path.chmod(0o755)
+
+    assert response.status_code == 200
+    assert response.json() == {"fonts": {}}
