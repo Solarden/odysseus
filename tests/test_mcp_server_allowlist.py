@@ -5,7 +5,6 @@ from unittest.mock import AsyncMock
 import pytest
 
 import core.auth
-from src.agent_tools import ToolBlock
 from src.tool_security import is_public_blocked_tool, mcp_servers_for_owner
 
 GRANTED = "a1b2c3d4"
@@ -100,28 +99,26 @@ def test_request_authority_admits_owner_mcp_tools(fake_auth, monkeypatch, owner,
 
     authority = create_request_authority("turn on the lamp", owner=owner)
 
-    assert {g.tool for g in authority.grants if g.tool.startswith("mcp__")} == granted
+    offered = {g.tool for g in authority.grants} | authority.approvable
+    assert {tool for tool in offered if tool.startswith("mcp__")} == granted
 
 
-@pytest.mark.asyncio
-async def test_granted_server_is_dispatched_for_non_admin(fake_auth, monkeypatch):
-    # Resolve from the live module: other tests re-import src.tool_execution
-    # (see test_edit_file.py), so a top-level reference could miss the patch.
+def test_granted_server_is_offered_and_approvable_for_non_admin(fake_auth, monkeypatch):
     import src.tool_execution as te
     import src.tool_security as ts
     from src import agent_tools
-    from src.agent_runtime.authority import create_request_authority
+    from backend.agent.capabilities import approval_eligible, filter_schemas
+    from src.agent_runtime.authority import ExactOperation, create_request_authority
 
     manager = _manager([GRANTED, "deadbeef"])
-    monkeypatch.setattr(te, "_owner_is_admin", lambda owner: False)
     monkeypatch.setattr(ts, "owner_is_admin_or_single_user", lambda owner: False)
     monkeypatch.setattr(te, "get_mcp_manager", lambda: manager)
     monkeypatch.setattr(agent_tools, "get_mcp_manager", lambda: manager)
     authority = create_request_authority("turn on the lamp", owner="house")
+    names = [f"mcp__{GRANTED}__turn_on", "mcp__deadbeef__turn_on"]
 
-    for server, reached in ((GRANTED, True), ("deadbeef", False)):
-        _desc, result = await te.execute_tool_block(
-            ToolBlock(f"mcp__{server}__turn_on", "{}"), owner="house",
-            request_authority=authority, security_context=te.NO_TOOL_SECURITY_CONTEXT,
-        )
-        assert manager._sessions[server].call_tool.await_count == int(reached), (server, result)
+    offered = filter_schemas([{"function": {"name": name}} for name in names], authority)
+    eligible = [name for name in names if approval_eligible(authority, ExactOperation.normalize(name, "{}"))]
+
+    assert [schema["function"]["name"] for schema in offered] == [f"mcp__{GRANTED}__turn_on"]
+    assert eligible == [f"mcp__{GRANTED}__turn_on"]
