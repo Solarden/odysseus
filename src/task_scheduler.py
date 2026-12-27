@@ -8,6 +8,7 @@ import re
 import threading
 import time
 import uuid
+import weakref
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, Tuple
@@ -435,6 +436,7 @@ class TaskScheduler:
         self._run_semaphore = asyncio.Semaphore(1)
         self._concurrency_cap = 1
         self._task_handles = {}
+        self._stopped_for_foreground = weakref.WeakSet()
         # Dispatch ownership starts before the coroutine's first instruction.
         # Keep forced runs too: multiple force-runs can share one task ID.
         self._owned_tasks = set()
@@ -1205,9 +1207,10 @@ class TaskScheduler:
                 db.commit()
                 return
             except asyncio.CancelledError:
+                for_foreground = foreground_cancel["hit"] or asyncio.current_task() in self._stopped_for_foreground
                 msg = (
                     "Paused because Odysseus became active"
-                    if foreground_cancel.get("hit")
+                    if for_foreground
                     else ("Stopped for application shutdown" if getattr(self, '_stopping', False)
                           else "Stopped by user")
                 )
@@ -1217,7 +1220,7 @@ class TaskScheduler:
                 db.close()
                 await asyncio.to_thread(
                     self._finish_cancelled_run, task_id, run_id, msg,
-                    bool(foreground_cancel.get('hit')),
+                    for_foreground,
                 )
                 return
             except (TaskNoop, AccountBusy) as noop:
@@ -2628,13 +2631,16 @@ class TaskScheduler:
             handle = self._task_handles.get(task_id)
             if handle and not handle.done():
                 if not handle.cancelling():
+                    self._stopped_for_foreground.add(handle)
                     handle.cancel()
                 stopped += 1
         # Cancel every handle before waiting on persistence. A contended SQLite
         # writer must not stall the foreground request's event loop, or delay
         # cancellation of the remaining background work.
         for task_id in task_ids:
-            if await asyncio.to_thread(self._mark_run_aborted, task_id):
+            if await asyncio.to_thread(
+                self._mark_run_aborted, task_id, message="Paused because Odysseus became active",
+            ):
                 stopped += 1
         if stopped:
             logger.info("Stopped %d background scheduler task(s): %s", stopped, reason)

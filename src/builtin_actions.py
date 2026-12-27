@@ -2324,16 +2324,6 @@ async def action_audit_skills(owner: str, **kwargs) -> Tuple[str, bool]:
             # problem, not a completed audit. Let the scheduler retry without
             # consuming the daily run or advancing the normal schedule.
             raise TaskDeferred(str(e), delay_seconds=20 * 60) from e
-        try:
-            from src.llm_core import seconds_since_model_activity
-            recent = seconds_since_model_activity(url, model)
-        except Exception:
-            recent = None
-        if recent is not None and recent < (20 * 60):
-            raise TaskDeferred(
-                f"audit model {model} was used {int(recent)}s ago; waiting for quiet window",
-                delay_seconds=20 * 60,
-            )
 
         import time as _time
         _skill_audit_jobs[key] = {
