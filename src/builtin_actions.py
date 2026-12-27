@@ -1936,7 +1936,7 @@ async def action_learn_sender_signatures(owner: str, **kwargs) -> Tuple[str, boo
                 raw = await llm_call_async_with_fallback(
                     candidates,
                     messages=[{"role": "user", "content": prompt}],
-                    temperature=0.0, max_tokens=600,
+                    temperature=0.0, max_tokens=2048,
                     timeout=60,
                 )
                 from src.text_helpers import strip_think as _st
@@ -3033,7 +3033,8 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
                     raw = await llm_call_async_with_fallback(
                         candidates,
                         [{"role": "user", "content": prompt}],
-                        temperature=0.1, max_tokens=220, timeout=30,
+                        # Room for a reasoning model: its thinking counts against the limit.
+                        temperature=0.1, max_tokens=2048, timeout=30,
                     )
                     # Tolerant JSON-parse: strip code fences if present.
                     txt = (raw or "").strip()

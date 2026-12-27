@@ -1408,3 +1408,25 @@ async def test_mail_past_the_newest_30_is_triaged_over_later_runs(monkeypatch, t
         triaged.append(len(cache["uids"]))
 
     assert triaged == [30, 60, 75]
+
+
+@pytest.mark.asyncio
+async def test_a_model_that_thinks_before_the_json_still_classifies(monkeypatch, tmp_path):
+    actions, _runtime = _configure_action(monkeypatch, tmp_path, ["one"])
+    from src import llm_core
+
+    async def thinking_model(*_args, max_tokens, **_kwargs):
+        return '{"score": 1, "reason": "question"}' if max_tokens > 1000 else ""
+
+    monkeypatch.setattr(llm_core, "llm_call_async_with_fallback", thinking_model)
+    monkeypatch.setattr(
+        actions,
+        "_heuristic_email_urgency_verdict",
+        lambda *_args, **_kwargs: {"score": 0, "tags": [], "reason": "categorized by email metadata"},
+    )
+
+    result, ok = await actions.action_check_email_urgency("alice")
+
+    assert ok
+    assert "info 1" in result
+    assert "failed" not in result

@@ -1385,14 +1385,14 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                                 },
                             ],
                             "temperature": 0,
-                            tok_key: 200,
+                            tok_key: 2048,
                         }
                         require_current_owner()
                         urg_raw = await task_llm_call_async(
                             messages=payload["messages"],
                             fallback_url=url, fallback_model=model, fallback_headers=headers,
                             owner=account_owner or None,
-                            temperature=0, max_tokens=200, timeout=60,
+                            temperature=0, max_tokens=2048, timeout=60,
                         )
                         require_current_owner()
                         urg_raw = _strip_think(urg_raw or "")
@@ -1537,7 +1537,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                             ],
                             fallback_url=url, fallback_model=model, fallback_headers=headers,
                             owner=account_owner or None,
-                            temperature=0.1, max_tokens=512, timeout=120,
+                            temperature=0.1, max_tokens=2048, timeout=120,
                         )
                         require_current_owner()
                         raw_out = _strip_think((raw_out or "").strip())
