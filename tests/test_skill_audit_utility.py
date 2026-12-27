@@ -140,7 +140,7 @@ def test_task_audit_resolves_the_owners_model_settings(monkeypatch):
     monkeypatch.setattr(skills_module, "SkillsManager", lambda data_dir: FakeSkills())
     monkeypatch.setattr("routes.skills_routes._resolve_audit_models", fake_resolve)
     monkeypatch.setattr("routes.skills_routes._run_audit_all_job", fake_run)
-    monkeypatch.setattr(llm_core, "seconds_since_model_activity", lambda url, model: None)
+    monkeypatch.setattr(llm_core, "seconds_since_model_activity", lambda url, model: 5.0)
 
     try:
         text, ok = __import__("asyncio").run(

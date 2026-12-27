@@ -245,7 +245,7 @@ def test_cancel_keeps_event_loop_responsive_during_database_lock(scheduler_db, h
     with session_local() as db:
         run = db.query(TaskRun).filter_by(task_id='locked-task').one()
         assert run.status == 'aborted'
-        assert run.error == 'Stopped by user'
+        assert run.error == ('Paused because Odysseus became active' if mode == 'foreground' else 'Stopped by user')
         assert run.finished_at is not None
         if queued:
             task = db.get(ScheduledTask, 'locked-task')
@@ -301,3 +301,51 @@ def test_running_task_cancel_keeps_event_loop_responsive_during_database_lock(
         assert task.status == 'active'
         assert task.last_run is not None
         assert task.next_run > datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+@pytest.mark.parametrize('foreground, error', [
+    (True, 'Paused because Odysseus became active'),
+    (False, 'Stopped by user'),
+])
+def test_running_daily_task_is_retried_soon_only_after_a_foreground_stop(scheduler_db, monkeypatch, foreground, error):
+    session_local, ScheduledTask, TaskRun = scheduler_db
+    from src.agent_runtime.authority import seal_task_authority
+    from src.builtin_actions import BUILTIN_ACTIONS
+    from src.task_scheduler import TaskScheduler
+
+    # Off, so that only stop_background_tasks_for_foreground can stop the run, not the activity monitor.
+    monkeypatch.setenv('BACKGROUND_TASK_FOREGROUND_GATE', 'false')
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    with session_local() as db:
+        db.add(ScheduledTask(id='daily-task', owner='alice', name='Fixture action',
+            task_type='action', action='fixture_wait', status='active',
+            scheduled_time=(now - timedelta(hours=4)).strftime('%H:%M'),
+            request_authority_json=seal_task_authority('', 'action', 'fixture_wait', owner='alice')))
+        db.commit()
+
+    started = asyncio.Event()
+
+    async def wait_forever(**kwargs):
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setitem(BUILTIN_ACTIONS, 'fixture_wait', wait_forever)
+
+    async def drive():
+        scheduler = TaskScheduler(None)
+        assert await scheduler.run_task_now('daily-task')
+        await asyncio.wait_for(started.wait(), timeout=2)
+        pending = scheduler._task_handles['daily-task']
+
+        if foreground:
+            await scheduler.stop_background_tasks_for_foreground()
+        else:
+            await scheduler.stop_task('daily-task')
+
+        await asyncio.wait_for(pending, timeout=2)
+
+    asyncio.run(drive())
+
+    with session_local() as db:
+        assert db.query(TaskRun).filter_by(task_id='daily-task').one().error == error
+        assert (db.get(ScheduledTask, 'daily-task').next_run - now < timedelta(minutes=20)) is foreground
