@@ -1387,3 +1387,24 @@ async def test_urgency_scan_connects_as_the_task_owner(monkeypatch, tmp_path):
     monkeypatch.setattr(note_routes, "dispatch_reminder", delivered)
     await builtin_actions.action_check_email_urgency("alice")
     assert owners == ["alice"]
+
+
+@pytest.mark.asyncio
+async def test_mail_past_the_newest_30_is_triaged_over_later_runs(monkeypatch, tmp_path):
+    import routes.note_routes as note_routes
+
+    builtin_actions, runtime = _configure_action(monkeypatch, tmp_path, ["acct-a"])
+    runtime["search_uids"] = {"acct-a": [str(uid) for uid in range(1, 76)]}
+
+    async def delivered(**_kwargs):
+        return {"browser_sent": True, "email_sent": False, "ntfy_sent": False, "webhook_sent": False}
+
+    monkeypatch.setattr(note_routes, "dispatch_reminder", delivered)
+
+    triaged = []
+    for _ in range(3):
+        await builtin_actions.action_check_email_urgency("alice")
+        cache = json.loads((tmp_path / "urgency-cache" / "acct-a.json").read_text(encoding="utf-8"))
+        triaged.append(len(cache["uids"]))
+
+    assert triaged == [30, 60, 75]

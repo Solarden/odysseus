@@ -10,7 +10,7 @@ import os
 import json
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Tuple
 
 from src.auth_helpers import owner_filter
@@ -1145,14 +1145,38 @@ def _email_task_account_id(kwargs) -> str | None:
     return None
 
 
+def _email_summary_gap_note(owner: str) -> str:
+    """First digest line when the last summary run started over a day ago, else ""."""
+    from core.database import ScheduledTask, SessionLocal, TaskRun
+
+    db = SessionLocal()
+    try:
+        last = db.query(TaskRun.started_at).join(ScheduledTask, TaskRun.task_id == ScheduledTask.id).filter(
+            ScheduledTask.owner == owner,
+            ScheduledTask.action == "summarize_emails",
+            TaskRun.status.in_(("success", "skipped")),
+            # A run skipped before it read any mail carries its reason in `error`.
+            TaskRun.error.is_(None),
+        ).order_by(TaskRun.started_at.desc()).first()
+    finally:
+        db.close()
+    if not last or datetime.utcnow() - last[0] <= timedelta(days=1):
+        return ""
+    return f"No email summary run since {last[0]:%Y-%m-%d %H:%M} UTC; catching up on up to 7 days of mail.\n"
+
+
 async def action_summarize_emails(owner: str, **kwargs) -> Tuple[str, bool]:
     """Run one pass of email summary background processing."""
     try:
         from routes.email_pollers import _run_auto_summarize_once
+        gap_note = _email_summary_gap_note(owner)
         result = await _run_auto_summarize_once(
             do_summary=True,
             do_reply=False,
             account_id=_email_task_account_id(kwargs),
+            # Fixed, not "since the last run": a run stops after 5 messages and
+            # reports success even when a mailbox could not be read.
+            days_back=7,
             override_url=kwargs.get("endpoint_url"),
             override_model=kwargs.get("model"),
             owner=owner,
@@ -1161,7 +1185,7 @@ async def action_summarize_emails(owner: str, **kwargs) -> Tuple[str, bool]:
             return result, False
         if not _result_has_work(result):
             raise TaskNoop(f"summarize: {result or 'no new emails'}")
-        return result, True
+        return gap_note + result, True
     except Exception as e:
         logger.error(f"summarize_emails action failed: {e}")
         return str(e), False
@@ -2791,6 +2815,10 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
 
             def _scan_one(account=acc, cache_uids=cache.get("uids", {})):
                 """Sync IMAP work runs in a thread."""
+                def _is_triaged(uid):
+                    cached = cache_uids.get(uid)
+                    return isinstance(cached, dict) and cached.get("triage_version") == TRIAGE_VERSION
+
                 results = []
                 scan_complete = True
                 conn = _imap_connect(account.id, owner=owner)
@@ -2813,12 +2841,15 @@ async def action_check_email_urgency(owner: str, **kwargs) -> Tuple[str, bool]:
                         # cannot justify pruning older checkpoint facts.
                         scan_complete = False
                     uids = matching_uids[-30:]
+                    # Older mail without a verdict fills what is left of the 30
+                    # new classifications a run may make.
+                    older_new = [u for u in matching_uids[:-30] if not _is_triaged(u.decode())]
+                    uids = older_new[:sum(_is_triaged(u.decode()) for u in uids)] + uids
                     for uid_b in uids:
                         uid = uid_b.decode() if isinstance(uid_b, bytes) else str(uid_b)
                         key = f"{account.id}:{uid}"
-                        cached = cache_uids.get(uid)
-                        cached_ok = isinstance(cached, dict) and cached.get("triage_version") == TRIAGE_VERSION
-                        results.append({"key": key, "uid": uid, "cached": cached if cached_ok else None})
+                        cached_ok = _is_triaged(uid)
+                        results.append({"key": key, "uid": uid, "cached": cache_uids[uid] if cached_ok else None})
                         if cached_ok:
                             # Cached verdicts still need a lightweight FLAGS
                             # refresh. Without it a cached unread message looks

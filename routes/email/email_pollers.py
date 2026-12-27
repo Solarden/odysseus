@@ -758,6 +758,7 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
         # Using sequence numbers here made background-cached replies miss when
         # the user clicked the same visible message in the UI.
         uid_list = []
+        older_uids = []
         folders_to_scan = ["INBOX"]
         if auto_cal:
             for sent_name in ("Sent", "INBOX/Sent", "Sent Items", "[Gmail]/Sent Mail"):
@@ -773,8 +774,11 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
                 conn.select(_q(folder), readonly=True)
                 status, data = conn.uid("SEARCH", None, f'(SINCE {since})')
                 if status == "OK" and data[0]:
-                    for u in reversed(data[0].split()[-30:]):
+                    uids = data[0].split()
+                    for u in reversed(uids[-30:]):
                         uid_list.append((folder, u))
+                    if auto_sum and folder == "INBOX":
+                        older_uids = uids[:-30]
             except Exception as _e:
                 logger.warning(f"Folder {folder} scan failed: {_e}")
         # Some IMAP servers/accounts give unreliable results for SINCE
@@ -831,6 +835,20 @@ async def _auto_summarize_pass_single(days_back: int = 1, account_id: str | None
             _cache_owner_params,
         ).fetchall()} if auto_urgent else set()
         _c.close()
+
+        # Mail past the newest 30 joins the list, oldest first, only while it
+        # has no summary. Its Message-IDs come in one request: fetching a week
+        # of full messages on every run would crawl.
+        if older_uids:
+            from .email_routes import _group_uid_fetch_records, _uid_from_fetch_meta
+            try:
+                _, _id_data = conn.uid("FETCH", b",".join(older_uids), "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
+                for _meta, _header in _group_uid_fetch_records(_id_data):
+                    _older_mid = email_mod.message_from_bytes(_header or b"").get("Message-ID", "").strip()
+                    if _older_mid not in _sum_existing:
+                        uid_list.append(("INBOX", _uid_from_fetch_meta(_meta).encode()))
+            except Exception as _e:
+                logger.warning(f"Older unsummarized mail scan failed: {_e}")
 
         # Hoist the self-address lookup OUT of the per-email loop — fetching
         # this per-iteration was making big inbox scans crawl. Used by the
