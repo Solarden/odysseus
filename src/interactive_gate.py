@@ -99,6 +99,9 @@ def should_track_interactive_request(path: str, method: str = "GET") -> bool:
         return False
     if path in _PASSIVE_EXACT_PATHS:
         return False
+    # Every open tab polls its reminders here, also in the background. Note edits still count.
+    if path == "/api/notes" and (method or "").upper() == "GET":
+        return False
     if any(path.startswith(prefix) for prefix in _PASSIVE_PREFIXES):
         return False
     return True

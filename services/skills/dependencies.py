@@ -29,6 +29,8 @@ class AuditDependencies:
     verdict_efficiency: Callable
     run_test_job: Callable
     run_arm: Callable
+    proposal_tools: Callable
+    run_proposal_arm: Callable
     run_test_once: Callable
     audit_one: Callable
     run_batch: Callable

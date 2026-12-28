@@ -1,5 +1,7 @@
 """Regression for idle UI polls that must not count as foreground activity."""
 
+import pytest
+
 from src.interactive_gate import should_track_interactive_request
 
 
@@ -11,6 +13,15 @@ def test_email_unread_state_is_passive_like_urgency_state():
 def test_latest_run_poll_does_not_stop_the_run_it_reads():
     assert should_track_interactive_request("/api/codex/tasks/latest-run") is False
     assert should_track_interactive_request("/api/codex/tasks/pause", method="POST") is True
+
+
+@pytest.mark.parametrize("path, method, tracked", [
+    ("/api/notes", "GET", False),
+    ("/api/notes", "POST", True),
+    ("/api/notes/7", "PUT", True),
+])
+def test_reminder_poll_is_passive_and_note_edits_are_not(path, method, tracked):
+    assert should_track_interactive_request(path, method=method) is tracked
 
 
 def test_real_interactive_paths_still_tracked():

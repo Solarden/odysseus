@@ -88,15 +88,19 @@ module retains its own logger. Root handlers supply the existing log output.
    confidence (pass .95, needs_work .6, fail .4) without publishing.
 5. An automated audit checks deterministic duplicates, advisory necessity and,
    when indicated, retrieval precision. It runs skill and no-skill arms on the
-   same task, grades the result, then may self-edit and retry. An optional
-   distinct teacher rewrites the skill; the worker performs the retry.
+   same task: one model round each, with the schemas of the tools the skill's
+   text asks for and no executor. An answer without tool calls is graded and may
+   lead to a self-edit and retry; an optional distinct teacher rewrites the skill
+   and the worker performs the retry. Proposed tool calls are graded as the
+   skill's first step, and that verdict changes neither the publication state nor
+   the markdown.
 6. Publication applies owner preferences, confidence thresholds, necessity,
    utility and duplicate rules through SkillsManager. A normal sequential batch
    finalizes its processed results. Cancellation or infrastructure unavailability
    skips batch finalization and clears task/current state.
 
-A clean audit pass sets confidence to .95, a self-edit pass to .85 and a teacher
-rewrite pass to .8. Continued failure becomes draft at .35. Unknown and
+A clean audit pass sets confidence to .95, a pass on proposed calls or after a
+self-edit to .85 and a teacher rewrite pass to .8. Continued failure becomes draft at .35. Unknown and
 inconclusive verdicts preserve publication state. Automatic publishing requires
 an enabled owner policy, a passing verdict at or above the configured threshold,
 and no necessity, worse-baseline or duplicate blocker. The default threshold is
@@ -106,7 +110,7 @@ so usage and audit sidecars remain attached to the same identity.
 Per-skill duplicate blocking and batch duplicate finalization have distinct
 selection rules and must not be consolidated without a behavior proposal.
 Batch finalization excludes builtins and binned records, changes only processed
-skills, protects approval-required results, and bins duplicate losers. Duplicate
+skills, protects results judged on proposed calls, and bins duplicate losers. Duplicate
 similarity uses the existing .38 threshold and name-suffix grouping.
 
 Batches run sequentially per owner, retain current/done/results and timestamps,
@@ -134,9 +138,7 @@ workspace confinement or request-authority enforcement in the agent runtime.
 Skill markdown and resumed transcripts remain explicitly untrusted context,
 never trusted system instructions. Audit arms suppress saved skill injection.
 Unattended runs deny encountered approval records instead of leaving reusable
-grants. An initial approval-required audit result preserves the skill's publication
-and confidence and directs the user to manual approval. Retry handling has an
-inherited gap: an approval pause after a rewrite can still lead to demotion.
+grants. The automated audit executes no tool, so it meets no approval.
 Same-task stream closure preserves the originating ContextVar cleanup, but manual
 cancellation can retain private continuation state. These are separate hardening
 items, not guarantees supplied by the extraction.
