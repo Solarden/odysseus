@@ -48,6 +48,7 @@ def prompt_execution(monkeypatch):
     async def necessity(*args, **kwargs):
         return None
     monkeypatch.setattr('src.agent_runtime.canonical_adapter.stream_application_turn', stream)
+    monkeypatch.setattr('src.llm_core.stream_llm', stream)
     monkeypatch.setattr(routes, '_eval_skill_run', evaluate)
     monkeypatch.setattr(routes, '_eval_skill_necessity', necessity)
     monkeypatch.setattr(routes, '_should_check_retrieval_precision', lambda *a: False)
@@ -102,7 +103,10 @@ async def test_route_prompt_builders_reach_agent_execution(prompt_execution, mon
     assert tainted['metadata']['trusted'] is False
     assert tainted['metadata']['tool_gate_untrusted'] is True
     assert '<<<_END_UNTRUSTED_DATA>>>' in tainted['content']
-    assert all(kwargs['request_authority'].owner == 'alice' for _, kwargs in seen)
+    if entry == 'manual':
+        assert all(kwargs['request_authority'].owner == 'alice' for _, kwargs in seen)
+    else:
+        assert all('generate_image' in [t['function']['name'] for t in kwargs['tools']] for _, kwargs in seen)
 
 
 async def test_route_prompt_patches_reach_self_and_teacher_retries(prompt_execution, monkeypatch):
@@ -309,7 +313,7 @@ def test_batch_duplicate_finalization_changes_only_processed_unprotected_skills(
     manager = Manager()
     publication.finalize_batch(manager, [{'skill': 'demo', 'result': 'pass'},
                                     {'skill': 'demo-1', 'result': 'pass'},
-                                    {'skill': 'demo-3', 'result': 'approval_required'}],
+                                    {'skill': 'demo-3', 'result': 'pass', 'proposed_only': True}],
                           'alice', lambda message: None, deps=deps)
     expected = [('demo', {'status': 'published'}, 'alice')] if enabled else []
     assert manager.updates == expected + [('demo-1', {'status': 'binned'}, 'alice')]

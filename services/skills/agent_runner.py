@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 from contextlib import aclosing
 from typing import Optional
 
@@ -323,6 +324,67 @@ async def run_audit_arm(messages: list[dict], url, model, headers, owner,
         # callers, including baseline arms. Uncertain effects need manual review.
         raise SkillAuditUnavailable(outcome.completion_error)
     return "".join(transcript), stats, approval_required
+
+
+def proposal_tools(skill_md: str, owner) -> list[dict]:
+    """Tool schemas an audit run shows the model: what the skill's own text asks for, within the owner's policy."""
+    from src.agent_runtime.authority import create_request_authority
+    from src.agent_runtime.canonical_catalog import registered_schemas
+    from src.settings import get_setting
+    from src.tool_security import blocked_tools_for_owner
+
+    # Image skills often describe the picture and never the tool.
+    names = {"generate_image"}
+    schemas = {}
+    # Line by line: the router reads one request, and a whole skill reads as an unrelated one.
+    for line in filter(None, (raw.strip(" -#*").replace("-", " ") for raw in skill_md.splitlines())):
+        authority = create_request_authority(line, owner=owner)
+        names |= {grant.tool for grant in authority.grants} | authority.approvable_tools
+        schemas.update((s["function"]["name"], s) for s in registered_schemas(authority))
+    # Skill text matches these by its own subject, and the model then manages skills or plans instead of working.
+    names -= {"manage_skills", "update_plan"}
+    names |= {name for name in schemas if re.search(rf"\b{re.escape(name)}\b", skill_md)}
+    names -= blocked_tools_for_owner(owner) | set(get_setting("disabled_tools", []) or ())
+    return [schema for name, schema in schemas.items() if name in names]
+
+
+async def run_proposal_arm(messages: list[dict], tools: list[dict], url, model, headers, owner,
+                           workload: str = "foreground") -> tuple[str, dict]:
+    """One model round with real tool schemas and no executor: tool calls are recorded, never run."""
+    from src.agent_runtime.outcome import OutcomeReader
+    from src.llm_core import TRUNCATED_PROVIDER_ROUND, stream_llm
+
+    reader = OutcomeReader()
+    transcript = []
+    calls = []
+    try:
+        async with aclosing(stream_llm(
+            url, model, messages, temperature=0.3, max_tokens=4096, headers=headers,
+            tools=tools or None, workload=workload,
+        )) as stream:
+            async for chunk in stream:
+                for d in reader.feed(chunk):
+                    # The model ran past its limit or broke its own call. The next skill can still be tested.
+                    if d.get("error") in (TRUNCATED_PROVIDER_ROUND, "Incomplete provider stream"):
+                        return "", {"turns": 1, "tool_calls": 0}
+                    if d.get("error") or d.get("type") == "error":
+                        raise SkillAuditUnavailable(str(d.get("error") or d.get("message") or "Audit stream failed"))
+                    if d.get("delta") and d.get("thinking") is not True:
+                        transcript.append(d["delta"])
+                    elif d.get("type") == "tool_calls":
+                        calls.extend(d.get("calls") or [])
+    except SkillAuditUnavailable:
+        raise
+    except Exception as e:
+        raise SkillAuditUnavailable(str(e)) from e
+    for call in calls:
+        transcript.append(f"\n[proposed call] {call.get('name')} {str(call.get('arguments') or '')[:1000]}\n")
+    if calls:
+        transcript.append(
+            "\n[audit] The run stops at its first tool calls and never executes them. Judge whether these are the "
+            "right first calls with the right arguments. Missing tool results and later steps are not a fault.\n"
+        )
+    return "".join(transcript), {"turns": 1, "tool_calls": len(calls)}
 
 
 async def run_test_once(md: str, task: str, url, model, headers, owner,

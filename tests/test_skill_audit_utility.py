@@ -254,7 +254,7 @@ def test_audit_skips_obvious_duplicate_before_llm_work(monkeypatch):
         raise AssertionError("duplicate cleanup should run before skill/baseline tests")
 
     monkeypatch.setattr("routes.skills_routes._eval_skill_necessity", fail_necessity)
-    monkeypatch.setattr("routes.skills_routes._run_skill_audit_arm", fail_run)
+    monkeypatch.setattr("routes.skills_routes._run_skill_proposal_arm", fail_run)
 
     import asyncio
 
@@ -321,11 +321,11 @@ def test_audit_persists_saved_turn_estimate_from_baseline_comparison(monkeypatch
     async def fake_arm(messages, *args, **kwargs):
         calls.append(messages)
         if len(calls) == 1:
-            return "skill run transcript", {"turns": 1, "tool_calls": 1}, None
-        return "baseline transcript", {"turns": 3, "tool_calls": 2}, None
+            return "skill run transcript", {"turns": 1, "tool_calls": 0}
+        return "baseline transcript", {"turns": 3, "tool_calls": 2}
 
     async def fake_eval(*args, **kwargs):
-        assert kwargs["skill_stats"] == {"turns": 1, "tool_calls": 1}
+        assert kwargs["skill_stats"] == {"turns": 1, "tool_calls": 0}
         assert kwargs["baseline_stats"] == {"turns": 3, "tool_calls": 2}
         assert kwargs["baseline_transcript"] == "baseline transcript"
         return {
@@ -340,7 +340,7 @@ def test_audit_persists_saved_turn_estimate_from_baseline_comparison(monkeypatch
         }
 
     monkeypatch.setattr("routes.skills_routes._eval_skill_necessity", fake_necessity)
-    monkeypatch.setattr("routes.skills_routes._run_skill_audit_arm", fake_arm)
+    monkeypatch.setattr("routes.skills_routes._run_skill_proposal_arm", fake_arm)
     monkeypatch.setattr("routes.skills_routes._eval_skill_run", fake_eval)
 
     import asyncio
@@ -437,7 +437,7 @@ def test_background_audit_propagates_workload_to_every_model_phase(monkeypatch):
 
     async def fake_arm(*args, **kwargs):
         seen.append(("arm", kwargs.get("workload")))
-        return "transcript", {"turns": 1, "tool_calls": 0}, None
+        return "transcript", {"turns": 1, "tool_calls": 0}
 
     async def fake_eval(*args, **kwargs):
         seen.append(("review", kwargs.get("workload")))
@@ -453,7 +453,7 @@ def test_background_audit_propagates_workload_to_every_model_phase(monkeypatch):
         }
 
     monkeypatch.setattr("routes.skills_routes._eval_skill_necessity", fake_necessity)
-    monkeypatch.setattr("routes.skills_routes._run_skill_audit_arm", fake_arm)
+    monkeypatch.setattr("routes.skills_routes._run_skill_proposal_arm", fake_arm)
     monkeypatch.setattr("routes.skills_routes._eval_skill_run", fake_eval)
 
     fake = FakeSkills()

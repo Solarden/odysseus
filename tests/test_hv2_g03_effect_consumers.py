@@ -163,17 +163,17 @@ async def test_unattended_skill_arm_guards_all_grading_callers(effect_case, inst
 
 
 @pytest.mark.parametrize('arm', ['skill', 'baseline', 'self_retry', 'teacher_retry'])
-async def test_audit_workflow_cannot_certify_or_retry_uncertain_effects(arm, prompt_execution, monkeypatch):
+async def test_audit_workflow_cannot_certify_or_retry_a_failed_stream(arm, prompt_execution, monkeypatch):
     from routes import skills_routes as routes
     manager, seen, grades = prompt_execution
     calls = []
     fail_at = {'skill': 1, 'baseline': 2, 'self_retry': 3, 'teacher_retry': 4}[arm]
     async def stream(*a, **kw):
         calls.append(True)
-        evidence = [{'execution': 'interrupted', 'impact': 'possible', 'verdict': 'unverified'}] if len(calls) == fail_at else []
-        for chunk in chunks(evidence):
-            yield chunk
-    monkeypatch.setattr('src.agent_runtime.canonical_adapter.stream_application_turn', stream)
+        yield event({'delta': 'answer'})
+        if len(calls) == fail_at:
+            yield 'event: error\ndata: {"error":"upstream unavailable","status":503}\n\n'
+    monkeypatch.setattr('src.llm_core.stream_llm', stream)
     grades.extend(['fail', 'fail', 'pass'])
     rewrites = iter(['self revision', 'teacher revision'])
     monkeypatch.setattr(routes, '_improve_skill_md', AsyncMock(side_effect=lambda *a, **kw: next(rewrites)))
@@ -324,8 +324,7 @@ def test_failed_read_attempt_then_success_is_not_an_unresolved_effect():
 
 
 @pytest.mark.parametrize('execution', ['failed', 'timed_out'])
-async def test_baseline_approval_after_effect_cannot_reach_judge(
-        execution, prompt_execution, monkeypatch):
+async def test_baseline_approval_after_effect_cannot_reach_judge(execution, monkeypatch):
     from routes import skills_routes as routes
     from src.agent_runtime.completion import with_completion_gate
     from src.agent_runtime.journal import current_journal
@@ -333,24 +332,16 @@ async def test_baseline_approval_after_effect_cannot_reach_judge(
     @with_completion_gate
     async def stream(*args, messages=None, **kwargs):
         calls.append(True)
-        if len(calls) == 2:
-            journal = current_journal()
-            made = journal.effects.claim(effect_id='baseline', action_id='baseline-action',
-                                         operation=fx.OperationRef('bash', '', '0' * 64))
-            journal.effects.outcome(effect_id=made.effect_id, execution=fx.ExecutionOutcome(execution),
-                                    impact=fx.Impact.POSSIBLE)
-            yield event({'type': 'tool_output', 'ask_user': {'kind': 'tool_approval', 'approval_id': 'sealed'}})
-        else:
-            yield event({'delta': 'Explanation.'})
-            yield event({'type': 'metrics', 'data': {}})
-    manager, _, _ = prompt_execution
+        journal = current_journal()
+        made = journal.effects.claim(effect_id='baseline', action_id='baseline-action',
+                                     operation=fx.OperationRef('bash', '', '0' * 64))
+        journal.effects.outcome(effect_id=made.effect_id, execution=fx.ExecutionOutcome(execution),
+                                impact=fx.Impact.POSSIBLE)
+        yield event({'type': 'tool_output', 'ask_user': {'kind': 'tool_approval', 'approval_id': 'sealed'}})
     monkeypatch.setattr('src.agent_runtime.canonical_adapter.stream_application_turn', stream)
-    judge = AsyncMock(return_value={'verdict': 'pass'})
-    monkeypatch.setattr(routes, '_eval_skill_run', judge)
-    with pytest.raises(agent_runner.SkillAuditUnavailable):
-        await routes._audit_one_skill(manager, manager.row, 'url', 'm', {}, None, 'alice', lambda msg: None)
-    judge.assert_not_awaited()
-    assert manager.row['confidence'] == .5 and 'audit_verdict' not in manager.row
+    with pytest.raises(agent_runner.SkillAuditUnavailable, match='awaiting_user'):
+        await routes._run_skill_audit_arm([], 'url', 'm', {}, 'alice')
+    assert calls == [True]
 
 
 @pytest.mark.parametrize('execution', ['failed', 'reported_success'])

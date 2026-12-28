@@ -215,6 +215,10 @@ async def _run_skill_audit_arm(messages: list[dict], url, model, headers, owner,
     return await _agent_runner.run_audit_arm(messages, url, model, headers, owner, workload)
 
 
+_skill_proposal_tools = _agent_runner.proposal_tools
+_run_skill_proposal_arm = _agent_runner.run_proposal_arm
+
+
 async def _run_skill_test_once(md: str, task: str, url, model, headers, owner,
                                workload: str = "foreground") -> tuple:
     return await _agent_runner.run_test_once(
@@ -284,6 +288,8 @@ def _audit_dependencies() -> AuditDependencies:
         verdict_efficiency=_verdict_efficiency,
         run_test_job=_run_skill_test_job,
         run_arm=_run_skill_audit_arm,
+        proposal_tools=_skill_proposal_tools,
+        run_proposal_arm=_run_skill_proposal_arm,
         run_test_once=_run_skill_test_once,
         audit_one=_audit_one_skill,
         run_batch=_run_audit_all_job,

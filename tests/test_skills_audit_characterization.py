@@ -468,7 +468,7 @@ async def test_test_polling_is_owner_scoped_and_hides_continuation(monkeypatch):
     assert await poll(request(), 'demo') == {k: job[k] for k in ('status', 'task', 'model', 'log', 'verdict', 'approval')}
 
 
-def test_batch_finalizer_protects_approval_required_and_unprocessed_skills(monkeypatch):
+def test_batch_finalizer_protects_proposed_only_and_unprocessed_skills(monkeypatch):
     class Manager:
         def __init__(self):
             self.updated = []
@@ -480,6 +480,6 @@ def test_batch_finalizer_protects_approval_required_and_unprocessed_skills(monke
             self.updated.append((name, fields, owner))
     monkeypatch.setattr(routes, '_audit_auto_publish_policy', lambda owner: (True, .8))
     manager = Manager()
-    routes._finalize_audit_batch(manager, [{'skill': 'demo', 'result': 'approval_required'},
+    routes._finalize_audit_batch(manager, [{'skill': 'demo', 'result': 'fail', 'proposed_only': True},
                                           {'skill': 'demo-1', 'result': 'flagged'}], 'alice', lambda msg: None)
     assert manager.updated == [('demo-1', {'status': 'draft'}, 'alice')]

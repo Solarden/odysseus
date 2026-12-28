@@ -102,98 +102,48 @@ async def audit_one_skill(skills_manager, skill, url, model, headers,
     except Exception as e:
         log(f"{name}: retrieval precision check skipped — {e}")
 
+    def _record_proposal(v, verdict):
+        # The procedure was not carried out, so the verdict is recorded and never
+        # publishes, demotes or rewrites the skill.
+        v = v if v in ("pass", "needs_work", "fail") else "inconclusive"
+        if v == "pass":
+            _set_conf(0.85)
+        skills_manager.set_audit(name, v, by_teacher=False, worker_model=model, owner=owner,
+                                 **deps.verdict_efficiency(verdict))
+        status = skill.get("status") or "draft"
+        log(f"{name}: {status} unchanged — judged {v} without running its tools")
+        return {"skill": name, "result": v, "verdict": verdict, "status": status, "proposed_only": True}
+
     task = deps.test_task(skill)
     log(f"{name}: testing…")
-    skill_messages = deps.test_messages(md, task)
-    transcript, skill_stats, approval_required = await deps.run_arm(
-        skill_messages,
-        url,
-        model,
-        headers,
-        owner,
-        workload=workload,
+    tools = deps.proposal_tools(md, owner)
+
+    async def _run_skill(md):
+        return await deps.run_proposal_arm(
+            deps.test_messages(md, task), tools, url, model, headers, owner, workload=workload,
+        )
+
+    transcript, skill_stats = await _run_skill(md)
+    log(f"{name}: running no-skill baseline…")
+    baseline_transcript, baseline_stats = await deps.run_proposal_arm(
+        deps.baseline_messages(task), tools, url, model, headers, owner, workload=workload,
     )
-    if approval_required is not None:
-        try:
-            from src.tool_approvals import tool_approval_store
-            tool_approval_store.consume(
-                approval_required.get("approval_id"),
-                decision="deny",
-                owner=owner,
-                session_id=None,
-            )
-        except Exception:
-            logger.debug("Could not retire unattended skill approval", exc_info=True)
-        verdict = {
-            "verdict": "inconclusive",
-            "confidence": 1.0,
-            "summary": (
-                "This automated audit reached an exact action that requires "
-                "a human approval; no action was executed."
-            ),
-            "issues": [
-                "Run this skill's manual test and review the sealed action."
-            ],
-            "approval_required": True,
-        }
-    else:
-        baseline_task = task
-        log(f"{name}: running no-skill baseline…")
-        baseline_transcript, baseline_stats, baseline_approval = await deps.run_arm(
-            deps.baseline_messages(baseline_task),
-            url,
-            model,
-            headers,
-            owner,
-            workload=workload,
+
+    async def _judge(md, transcript, stats):
+        if not transcript.strip():
+            return {"verdict": "inconclusive", "summary": "The model returned no complete answer.", "issues": []}
+
+        return await deps.evaluate_run(
+            md, task, transcript, url, model, headers,
+            baseline_transcript=baseline_transcript, skill_stats=stats, baseline_stats=baseline_stats,
+            workload=workload, owner=owner,
         )
-        if baseline_approval is not None:
-            try:
-                from src.tool_approvals import tool_approval_store
-                tool_approval_store.consume(
-                    baseline_approval.get("approval_id"),
-                    decision="deny",
-                    owner=owner,
-                    session_id=None,
-                )
-            except Exception:
-                logger.debug("Could not retire unattended baseline approval", exc_info=True)
-        verdict = await deps.evaluate_run(
-            md,
-            task,
-            transcript,
-            url,
-            model,
-            headers,
-            baseline_transcript=baseline_transcript,
-            skill_stats=skill_stats,
-            baseline_stats=baseline_stats,
-            workload=workload,
-            owner=owner,
-        )
+
+    verdict = await _judge(md, transcript, skill_stats)
     v = verdict.get("verdict")
     log(f"{name}: verdict = {v} ({verdict.get('summary', '')[:80]})")
-    if verdict.get("approval_required"):
-        # An unattended audit is not authority for an action influenced by the
-        # skill under test. Preserve the skill's current publication/confidence
-        # state and route the exact action to the manual test UI instead of
-        # letting a safety pause demote, rewrite, or auto-publish the skill.
-        skills_manager.set_audit(
-            name,
-            "inconclusive",
-            by_teacher=False,
-            worker_model=model,
-            owner=owner,
-            audit_summary=verdict.get("summary") or "The test requires approval for an external action.",
-        )
-        status = skill.get("status") or "draft"
-        log(f"{name}: {status} unchanged — exact action needs manual approval")
-        return {
-            "skill": name,
-            "result": "approval_required",
-            "verdict": verdict,
-            "status": status,
-        }
+    if skill_stats["tool_calls"] or not transcript.strip():
+        return _record_proposal(v, verdict)
     if v == "pass":
         # Procedure works. If the reviewer still flagged metadata (tags/category/
         # when_to_use/description), do ONE fixer pass to correct the frontmatter
@@ -241,9 +191,11 @@ async def audit_one_skill(skills_manager, skill, url, model, headers,
     )
     if new_md and new_md.strip() != md.strip() and deps.apply_markdown(skills_manager, name, new_md, owner):
         md = new_md
-        transcript, verdict = await deps.run_test_once(
-            md, task, url, model, headers, owner, workload=workload,
-        )
+        transcript, stats = await _run_skill(md)
+        verdict = await _judge(md, transcript, stats)
+        if stats["tool_calls"] or not transcript.strip():
+            return _record_proposal(verdict.get("verdict"), verdict)
+
         v = verdict.get("verdict")
         log(f"{name}: retry (self) = {v}")
         if v == "pass":
@@ -277,9 +229,11 @@ async def audit_one_skill(skills_manager, skill, url, model, headers,
         if t_md and t_md.strip() != md.strip() and deps.apply_markdown(skills_manager, name, t_md, owner):
             md = t_md
         # Re-test with the STUDENT model (the model the skill runs under in use).
-            transcript, verdict = await deps.run_test_once(
-                md, task, url, model, headers, owner, workload=workload,
-            )
+            transcript, stats = await _run_skill(md)
+            verdict = await _judge(md, transcript, stats)
+            if stats["tool_calls"] or not transcript.strip():
+                return _record_proposal(verdict.get("verdict"), verdict)
+
         v = verdict.get("verdict")
         log(f"{name}: retry on student after teacher rewrite = {v}")
         if v == "pass":
@@ -353,6 +307,7 @@ async def run_audit_batch(key, skills_manager, names, url, model, headers, teach
                 raise
             except SkillAuditUnavailable as e:
                 job["unavailable"] = str(e)
+                logger.warning("Skill audit paused at %s: %s", nm, e)
                 log(f"Audit paused: {e}. Skill verdicts unchanged; retry when the model is available.")
                 break
             except Exception as e:
